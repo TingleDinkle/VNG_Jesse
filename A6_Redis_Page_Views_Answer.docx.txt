@@ -1,0 +1,224 @@
+A6 . REDIS PAGE-VIEW COUNTER
+========================================================================
+Recommended font: Consolas 10pt.  Copy-paste into Word directly.
+
+
+========================================================================
+PART A — RACE CONDITION ANALYSIS
+========================================================================
+
+1.  THE BUG: READ-MODIFY-WRITE RACE (TOCTOU)
+---------------------------------------------
+
+    The buggy code performs THREE separate operations on Redis:
+
+        def increment_views(redis, page_id):
+            count = int(redis.get(page_id) or 0)   # Op 1: READ
+            count += 1                               # Op 2: MODIFY (local)
+            redis.set(page_id, count)                # Op 3: WRITE
+
+    Because these are separate round-trips, another request can
+    interleave between them.  This is a Time-Of-Check-To-Time-Of-Use
+    (TOCTOU) vulnerability — the value read at T1 may be stale by T3.
+
+    INVARIANT VIOLATED:  Atomicity.  An increment must be an
+    indivisible operation: no other client should observe or modify
+    the counter between the read and the write.
+
+
+2.  INTERLEAVED TIMELINE — LOST UPDATE
+---------------------------------------
+
+    Initial state:  Redis key "page:42" = 5
+
+    Time | Request R1                    | Request R2
+    -----+---------------------------------+---------------------------------
+     T1  | GET page:42  -->  "5"          |
+     T2  |                                | GET page:42  -->  "5"
+     T3  | count = 5 + 1 = 6  (local)    |
+     T4  | SET page:42  6                 |
+     T5  |                                | count = 5 + 1 = 6  (local)
+     T6  |                                | SET page:42  6
+    -----+---------------------------------+---------------------------------
+    Final state:  Redis key "page:42" = 6
+
+    EXPECTED:  5 + 2 = 7
+    ACTUAL:    5 + 1 = 6  (R1's increment is LOST)
+
+    ROOT CAUSE:  R2 reads the counter at T2 BEFORE R1 writes at T4.
+    Both requests compute their increment from the same stale value
+    (5), so R2's SET at T6 silently overwrites R1's SET at T4.
+
+    This is formally known as a "Lost Update" anomaly.  Under high
+    concurrency, the counter can lose MANY increments — if 100
+    requests arrive simultaneously, the counter may advance by only 1
+    instead of 100.
+
+
+3.  FIX: ATOMIC INCR
+---------------------
+
+    def increment_views(redis, page_id):
+        return redis.incr(page_id)
+
+    WHY THIS IS ATOMIC:
+
+    Redis executes ALL commands on a single-threaded event loop.  The
+    INCR command performs the read, increment, and write as a SINGLE
+    operation within that thread.  Because Redis processes exactly one
+    command at a time — completing it fully before dequeuing the next
+    — no other command can interleave between the read and write
+    phases of INCR.  This is not a lock; it is structural impossibility
+    of concurrency within the command execution path.
+
+    FIXED TIMELINE:
+
+    Time | Request R1                    | Request R2
+    -----+---------------------------------+---------------------------------
+     T1  | INCR page:42  -->  6           |  (queued, waiting)
+     T2  |                                | INCR page:42  -->  7
+    -----+---------------------------------+---------------------------------
+    Final state:  Redis key "page:42" = 7   [CORRECT]
+
+
+========================================================================
+PART B — PER-USER DAILY COUNTER WITH TTL
+========================================================================
+
+1.  KEY FORMAT
+--------------
+
+    Pattern:   views:{page_id}:user:{user_id}:{YYYY-MM-DD}
+
+    Example:   views:article-99:user:u-7731:2026-05-10
+
+    DESIGN RATIONALE:
+    - Hierarchical colon-delimited namespace (Redis convention)
+    - Date component ensures natural partitioning by day
+    - Each key is unique per (page, user, day) triple
+    - When the key expires, the counter is automatically garbage-
+      collected — no cron job or manual cleanup needed
+
+
+2.  TTL CALCULATION — SECONDS UNTIL MIDNIGHT UTC
+-------------------------------------------------
+
+    from datetime import datetime, timezone, timedelta
+
+    def _seconds_until_midnight_utc() -> int:
+        now = datetime.now(timezone.utc)
+        tomorrow = (now + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        delta = tomorrow - now
+        return int(delta.total_seconds())
+
+    ALGORITHM:
+      Step 1:  Get current UTC time.
+      Step 2:  Compute "tomorrow at 00:00:00 UTC" by adding 1 day
+               then zeroing the time components.
+      Step 3:  Subtract to get the remaining duration.
+      Step 4:  Convert to integer seconds (floor).
+
+    WHY WE SET TTL ONLY ON FIRST INCR (count == 1):
+      - INCR auto-creates the key if it doesn't exist, returning 1.
+      - We set EXPIRE only when count == 1 to avoid resetting the
+        TTL on every subsequent view (which would push expiry later).
+      - This is a two-command sequence (INCR + EXPIRE), but the race
+        window is benign: worst case, two requests both see count=1
+        and both call EXPIRE — they compute nearly identical TTLs,
+        so the key still expires at approximately midnight.
+
+
+3.  EDGE CASE:  REQUEST AT 23:59:59 UTC
+-----------------------------------------
+
+    Given:  now = 2026-05-10T23:59:59.000000+00:00
+
+    Step 1:  now + 1 day  =  2026-05-11T23:59:59.000000+00:00
+
+    Step 2:  .replace(hour=0, minute=0, second=0, microsecond=0)
+             =  2026-05-11T00:00:00.000000+00:00
+
+    Step 3:  delta = 2026-05-11T00:00:00 - 2026-05-10T23:59:59
+                   = 0:00:01  (1 second)
+
+    Step 4:  int(1.0) = 1
+
+    RESULT:  TTL = 1 second
+
+    VERIFICATION (from code execution):
+
+        Edge-case verification:
+          now         = 2026-05-10T23:59:59+00:00
+          tomorrow_00 = 2026-05-11T00:00:00+00:00
+          delta       = 0:00:01
+          TTL         = 1 second(s)
+          [OK] PASS
+
+    The key will expire 1 second later at exactly midnight UTC.
+    This is correct: the "day" changes, so a new key will be
+    created for the next day.
+
+    SECONDARY EDGE CASE — 00:00:00 UTC (midnight exactly):
+
+        now          = 2026-05-11T00:00:00.000000+00:00
+        now + 1 day  = 2026-05-12T00:00:00.000000+00:00
+        delta        = 24:00:00
+        TTL          = 86400 seconds (full day)
+
+    This is also correct: a request at exactly midnight belongs to
+    the NEW day and gets a full 24-hour TTL.
+
+
+4.  COMPLETE IMPLEMENTATION
+----------------------------
+
+    from datetime import datetime, timezone, timedelta
+
+    def _seconds_until_midnight_utc() -> int:
+        now = datetime.now(timezone.utc)
+        tomorrow = (now + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return int((tomorrow - now).total_seconds())
+
+    def increment_daily_user_views(redis, page_id, user_id):
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        key   = f"views:{page_id}:user:{user_id}:{today}"
+
+        count = redis.incr(key)        # atomic, creates if absent
+
+        if count == 1:                 # first view today
+            ttl = _seconds_until_midnight_utc()
+            redis.expire(key, ttl)     # auto-delete at midnight
+
+        return count
+
+
+========================================================================
+APPENDIX — WHY NOT USE PIPELINE / LUA SCRIPT?
+========================================================================
+
+    For this problem, INCR + conditional EXPIRE is sufficient because:
+
+    1.  INCR is inherently atomic (single-threaded guarantee).
+    2.  The EXPIRE race (two requests both seeing count=1) is benign —
+        both compute nearly identical TTLs (within milliseconds).
+    3.  For strict atomicity of both commands, you COULD use a Lua
+        script:
+
+            local count = redis.call('INCR', KEYS[1])
+            if count == 1 then
+                redis.call('EXPIRE', KEYS[1], ARGV[1])
+            end
+            return count
+
+        Lua scripts execute atomically in Redis (same single-threaded
+        guarantee applies to the entire script).  This eliminates the
+        benign EXPIRE race entirely.  However, for a page-view counter,
+        the added complexity is not justified.
+
+========================================================================
+END OF A6
+========================================================================

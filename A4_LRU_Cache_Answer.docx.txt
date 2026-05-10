@@ -1,0 +1,353 @@
+A4 · Buggy LRU Cache — Full Solution
+═════════════════════════════════════
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART A: ALL 6 BUGS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+BUG (a) — _promote missing _unlink
+───────────────────────────────────
+    Location:       _promote() method
+    Buggy code:     self._link_before_tail(node)
+    Missing:        self._unlink(node) BEFORE re-linking
+
+    Invariant violated:
+        Each node must appear EXACTLY ONCE in the doubly-linked list.
+        Without unlinking first, the node is spliced into the MRU
+        position while its old neighbors still reference it, corrupting
+        the list structure (creates a cycle).
+
+    Minimal exposure:
+        LRUCache(2); put(1,10); put(2,20); put(1,99)
+        # _promote is called for existing key 1.
+        # Without unlink, node(1) stays at HEAD.next (LRU position)
+        # AND is also re-linked before TAIL (MRU position).
+
+        put(3,30)  →  eviction targets HEAD.next
+        Buggy:   HEAD.next = node(1) → evicts key=1  (WRONG: just updated!)
+        Correct: HEAD.next = node(2) → evicts key=2  (RIGHT: true LRU)
+
+
+BUG (b) — _evict does not delete from _map
+───────────────────────────────────────────
+    Location:       _evict() method
+    Buggy code:     (nothing after self._unlink(victim))
+    Missing:        del self._map[victim.key]
+
+    Invariant violated:
+        _map and the linked list must always be in perfect sync.
+        A key in _map must correspond to a live node in the list.
+
+    Minimal exposure:
+        LRUCache(2); put(1,10); put(2,20); put(3,30)
+        # Evicts node(1) from the list but NOT from _map.
+        get(1)
+        Buggy:   returns 10 (stale node still in _map)
+        Correct: returns -1 (key was evicted)
+
+
+BUG (c) — get() does not promote accessed node
+───────────────────────────────────────────────
+    Location:       get() method
+    Buggy code:     (no call to self._promote(node))
+    Missing:        self._promote(node)
+
+    Invariant violated:
+        Every access (get or put) must refresh the node to MRU position.
+        Without this, get() does not affect eviction order at all.
+
+    Minimal exposure:
+        LRUCache(2); put(1,10); put(2,20); get(1); put(3,30)
+        # get(1) should make key=1 MRU, so key=2 becomes LRU.
+        get(1)
+        Buggy:   returns -1 (key=1 was evicted instead of key=2)
+        Correct: returns 10 (key=2 was evicted, key=1 survives)
+
+
+BUG (d) — put() on existing key does not update value
+──────────────────────────────────────────────────────
+    Location:       put() method, inside "if key in self._map"
+    Buggy code:     (no node.value = value)
+    Missing:        node.value = value
+
+    Invariant violated:
+        put(k, v) must guarantee that a subsequent get(k) returns v.
+
+    Minimal exposure:
+        LRUCache(2); put(1,10); put(1,99)
+        get(1)
+        Buggy:   returns 10 (old value persists)
+        Correct: returns 99 (value was overwritten)
+
+    NOTE: Even if bug (e) re-creates the node below, the old promoted
+    node (with the stale value) is still in the list as a ghost.
+
+
+BUG (e) — put() on existing key falls through to create duplicate
+─────────────────────────────────────────────────────────────────
+    Location:       put() method, missing "return" after promote
+    Buggy code:     (no return/else — falls through to new node creation)
+
+    Invariant violated:
+        A key must appear exactly once in the cache.  _size must equal
+        the actual count of unique keys.
+
+    Minimal exposure:
+        LRUCache(2); put(1,10); put(1,99)
+        # put(1,99) promotes old node, then ALSO creates a new node(1,99),
+        # overwrites _map[1], links it, and increments _size to 3.
+        # The old promoted node is now a ghost (in the list but not in _map).
+
+        Buggy _size:   3  (should be 2 — only 1 unique key!)
+        Correct _size: should never exceed capacity
+
+    This ghost node occupies a list slot and may be evicted later,
+    removing a non-existent key from _map → potential KeyError.
+
+
+BUG (f) — Eviction uses >= instead of >
+────────────────────────────────────────
+    Location:       put() method, eviction condition
+    Buggy code:     if self._size >= self.capacity
+    Fix:            if self._size >  self.capacity
+
+    Invariant violated:
+        The cache must hold exactly 'capacity' items before evicting.
+        Using >= evicts when _size EQUALS capacity, so the cache only
+        ever holds (capacity − 1) items.
+
+    Minimal exposure:
+        LRUCache(2); put(1,10); put(2,20)
+        # After put(2,20), _size=2.  2 >= 2 is True → evicts key=1.
+        get(1)
+        Buggy:   returns -1 (evicted prematurely, cache holds only 1 item)
+        Correct: returns 10 (cache should hold 2 items)
+
+
+Summary Table
+─────────────
+    Bug   Name                        Invariant Violated
+    ───   ──────────────────────────  ────────────────────────────────────────
+    (a)   _promote missing _unlink   Node appears once in list
+    (b)   _evict missing map delete  _map and list must be in sync
+    (c)   get() missing _promote     Access must refresh to MRU
+    (d)   put() missing value update put(k,v) ⇒ get(k)==v
+    (e)   put() missing return       Key appears exactly once; _size accurate
+    (f)   >= instead of >            Cache holds exactly 'capacity' items
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART B: CORRECT IMPLEMENTATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    class _Node:
+        __slots__ = ['key', 'value', 'prev', 'next']
+        def __init__(self, key, value):
+            self.key = key
+            self.value = value
+            self.prev = None
+            self.next = None
+
+    class LRUCache:
+        def __init__(self, capacity: int):
+            self.capacity = capacity
+            self._map = {}
+            self._head = _Node(0, 0)        # LRU sentinel
+            self._tail = _Node(0, 0)        # MRU sentinel
+            self._head.next = self._tail
+            self._tail.prev = self._head
+
+        def _unlink(self, node):
+            node.prev.next = node.next
+            node.next.prev = node.prev
+
+        def _link_before_tail(self, node):
+            node.prev = self._tail.prev
+            node.next = self._tail
+            self._tail.prev.next = node
+            self._tail.prev = node
+
+        def _promote(self, node):
+            self._unlink(node)              # FIX (a)
+            self._link_before_tail(node)
+
+        def get(self, key: int) -> int:
+            if key not in self._map:
+                return -1
+            node = self._map[key]
+            self._promote(node)             # FIX (c)
+            return node.value
+
+        def put(self, key: int, value: int):
+            if key in self._map:
+                node = self._map[key]
+                node.value = value          # FIX (d)
+                self._promote(node)
+                return                      # FIX (e)
+            node = _Node(key, value)
+            self._map[key] = node
+            self._link_before_tail(node)
+            if len(self._map) > self.capacity:   # FIX (f): > not >=
+                victim = self._head.next
+                self._unlink(victim)
+                del self._map[victim.key]   # FIX (b)
+
+    Design notes:
+      • len(self._map) replaces the manual _size counter, eliminating
+        any possibility of _size drifting out of sync.
+      • key=0 works correctly: "0 not in {}" is True; "0 not in {0:node}"
+        is False.  Python's "in" operator tests by value, not truthiness.
+      • LRUCache(1) works: put(0,5) inserts 1 node, len=1, 1>1 is False,
+        no eviction.  put(1,10) inserts, len=2, 2>1 is True, evicts key=0.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART C: BUG (a) LINKED-LIST TRACE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Sequence: LRUCache(2); put(1,10); put(2,20); get(1); put(3,30)
+
+For this trace, we isolate bug (a): _promote calls _link_before_tail
+WITHOUT _unlink.  All other bugs are assumed fixed so we can clearly
+observe how bug (a) alone corrupts the eviction.
+
+
+STEP 0: LRUCache(2)
+────────────────────
+    capacity = 2
+    _map     = {}
+
+    List:   HEAD ←→ TAIL
+
+    Pointers:
+        HEAD.next = TAIL
+        TAIL.prev = HEAD
+
+
+STEP 1: put(1, 10)
+────────────────────
+    key=1 not in _map  →  create node(1,10)
+    _map[1] = node(1,10)
+    _link_before_tail(node(1,10))
+    len(_map) = 1,  1 > 2?  No  →  no eviction
+
+    List:   HEAD ←→ (1,10) ←→ TAIL
+                      LRU=MRU
+
+    Pointers:
+        HEAD.next    = (1,10)
+        (1,10).prev  = HEAD
+        (1,10).next  = TAIL
+        TAIL.prev    = (1,10)
+
+
+STEP 2: put(2, 20)
+────────────────────
+    key=2 not in _map  →  create node(2,20)
+    _map[2] = node(2,20)
+    _link_before_tail(node(2,20))
+    len(_map) = 2,  2 > 2?  No  →  no eviction
+
+    List:   HEAD ←→ (1,10) ←→ (2,20) ←→ TAIL
+                      LRU               MRU
+
+    Pointers:
+        HEAD.next    = (1,10)
+        (1,10).prev  = HEAD
+        (1,10).next  = (2,20)
+        (2,20).prev  = (1,10)
+        (2,20).next  = TAIL
+        TAIL.prev    = (2,20)
+
+
+STEP 3: get(1)  —  BUG (a) STRIKES HERE
+────────────────────────────────────────
+    key=1 in _map  →  node = node(1,10)
+    Call _promote(node(1,10))
+
+    BUGGY _promote does NOT unlink first.  It calls
+    _link_before_tail(node(1,10)) directly.
+
+    Executing _link_before_tail(node(1,10)) on current list:
+
+        Before:  HEAD ←→ (1,10) ←→ (2,20) ←→ TAIL
+
+        Line 1:  node.prev = TAIL.prev          →  (1,10).prev = (2,20)
+        Line 2:  node.next = TAIL               →  (1,10).next = TAIL
+        Line 3:  TAIL.prev.next = node          →  (2,20).next = (1,10)
+        Line 4:  TAIL.prev = node               →  TAIL.prev   = (1,10)
+
+    Final pointer state (CORRUPTED):
+        HEAD.next    = (1,10)     ← UNCHANGED!  This is the bug.
+        (1,10).prev  = (2,20)    ← changed from HEAD to (2,20)
+        (1,10).next  = TAIL      ← changed from (2,20) to TAIL
+        (2,20).prev  = (1,10)    ← unchanged (was already (1,10))
+        (2,20).next  = (1,10)    ← changed from TAIL to (1,10)
+        TAIL.prev    = (1,10)    ← changed from (2,20) to (1,10)
+
+    CORRUPTED LIST (following forward links from HEAD):
+
+        HEAD → (1,10) → TAIL        ← (2,20) is UNREACHABLE forward!
+
+    Following backward from TAIL:
+
+        TAIL → (1,10) → (2,20) → (1,10) → …     ← INFINITE CYCLE!
+
+    The critical corruption:
+        HEAD.next is STILL (1,10) because _unlink was never called.
+        Node (1,10) was supposed to move to MRU, but it stayed at the
+        LRU position (HEAD.next).  Node (2,20) is stranded in a cycle.
+
+    CORRECT list (if _unlink had been called first):
+        HEAD ←→ (2,20) ←→ (1,10) ←→ TAIL
+                  LRU               MRU
+
+    get(1) returns 10.  (The return value is correct; the list order is not.)
+
+
+STEP 4: put(3, 30)  —  WRONG EVICTION
+──────────────────────────────────────
+    key=3 not in _map  →  create node(3,30)
+    _map[3] = node(3,30)
+    _link_before_tail(node(3,30)):
+        TAIL.prev = (1,10), so node(3,30) is inserted between (1,10) and TAIL.
+        (1,10).next = (3,30)
+        (3,30).next = TAIL
+        TAIL.prev   = (3,30)
+
+    len(_map) = 3,  3 > 2?  YES  →  evict!
+
+    victim = HEAD.next = node(1,10)         ← THIS IS THE BUG!
+
+    ╔═══════════════════════════════════════════════════════════════╗
+    ║  Node (1,10) was just accessed by get(1) — it should be     ║
+    ║  MRU, NOT LRU!  The correct victim is (2,20).               ║
+    ║                                                              ║
+    ║  Because _promote never unlinked (1,10) from HEAD.next,     ║
+    ║  it still sits at the LRU position despite being the most   ║
+    ║  recently used node.                                         ║
+    ╚═══════════════════════════════════════════════════════════════╝
+
+    _unlink(node(1,10)):  removes key=1 from list
+    del _map[1]:          removes key=1 from map
+
+    BUGGY result after put(3,30):
+        _map  = {2: node(2,20),  3: node(3,30)}
+        Evicted:  key=1   ← WRONG!  (was just accessed)
+
+    CORRECT result after put(3,30):
+        _map  = {1: node(1,10),  3: node(3,30)}
+        Evicted:  key=2   ← RIGHT!  (true LRU — not accessed since put)
+
+
+Verification
+────────────
+    After the full sequence with bug (a):
+        get(1)  →  -1   ✗  (was evicted despite being most recently used)
+        get(2)  →  20   ✗  (survived despite being true LRU)
+
+    After the full sequence with correct code:
+        get(1)  →  10   ✓  (survived — was refreshed by get(1))
+        get(2)  →  -1   ✓  (correctly evicted as true LRU)

@@ -1,0 +1,314 @@
+A5 · ML Metrics Pipeline — Full Solution
+════════════════════════════════════════
+
+Given Confusion Matrix (cm[true][pred]):
+
+                  Pred Normal   Pred Suspicious   Pred Fraud
+    True Normal        260            25              15
+    True Suspicious     20            55              25
+    True Fraud          10            15              75
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART A: ALL 6 BUGS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+BUG A — Transposed confusion matrix indexing
+────────────────────────────────────────────
+    Line:       cm[idx[p]][idx[t]] += 1
+    Fix:        cm[idx[t]][idx[p]] += 1
+
+    The convention is cm[i][j] = count(true=i, pred=j).
+    The buggy code swaps t and p, so rows become predictions
+    and columns become truth — a full matrix transpose.
+
+    Effect: Every downstream metric that reads FP and FN from the
+    matrix gets SWAPPED values (FP ↔ FN), because:
+        buggy fp (column sum) = true fn (row sum of correct matrix)
+        buggy fn (row sum)    = true fp (column sum of correct matrix)
+
+    Exposure:
+        build_cm([0,2], [2,0], [0,1,2])
+        Buggy:   cm[2][0]=1, cm[0][2]=1  (pred-indexed rows)
+        Correct: cm[0][2]=1, cm[2][0]=1  (true-indexed rows)
+        Reversed reading: FP and FN for every class are swapped.
+
+
+BUG B — Precision uses wrong denominator (fn instead of fp)
+───────────────────────────────────────────────────────────
+    Line:       precision = _safe_div(tp, tp+fn)
+    Fix:        precision = _safe_div(tp, tp+fp)
+
+    Precision = TP / (TP + FP).  The buggy code divides by (TP + FN),
+    which is the formula for RECALL.
+
+    Exposure (Fraud class with correct CM, tp=75, fp=40, fn=25):
+        Buggy precision  = 75/(75+25) = 0.75  (actually recall!)
+        Correct precision = 75/(75+40) = 0.6522
+
+
+BUG C — Recall uses wrong denominator (fp instead of fn)
+────────────────────────────────────────────────────────
+    Line:       recall = _safe_div(tp, tp+fp)
+    Fix:        recall = _safe_div(tp, tp+fn)
+
+    Recall = TP / (TP + FN).  The buggy code divides by (TP + FP),
+    which is the formula for PRECISION.
+
+    Exposure (Fraud class with correct CM, tp=75, fp=40, fn=25):
+        Buggy recall  = 75/(75+40) = 0.6522  (actually precision!)
+        Correct recall = 75/(75+25) = 0.75
+
+    NOTE ON BUGS A+B+C INTERACTION:
+    Bug A swaps FP ↔ FN.  Bugs B+C swap the formulas.  The two swaps
+    accidentally cancel, producing correct final values.  This makes
+    these bugs extremely dangerous — unit tests may PASS despite three
+    bugs being present simultaneously.
+
+
+BUG D — F1 formula has unguarded division by zero
+─────────────────────────────────────────────────
+    Line:       f1 = 2*precision*recall/(precision+recall)
+    Fix:        f1 = _safe_div(2*precision*recall, precision+recall)
+
+    When both precision and recall are 0.0 (e.g., a class with zero TP),
+    the denominator (precision + recall) = 0, causing a ZeroDivisionError.
+    The _safe_div helper exists precisely for this case but is not used.
+
+    Exposure:
+        prf1(0, 5, 3)  →  precision=0.0, recall=0.0
+        Buggy:   ZeroDivisionError: division by zero
+        Correct: f1 = 0.0
+
+
+BUG E — Accuracy divides by wrong denominator
+──────────────────────────────────────────────
+    Line:       return _safe_div(correct, correct)
+    Fix:        return _safe_div(correct, len(y_true))
+
+    Accuracy = correct / total_samples.  The buggy code divides
+    correct by itself, always returning 1.0 (or 0.0 if correct=0).
+
+    Exposure:
+        accuracy([0,0,1], [0,1,1])
+        correct = 2  (indices 0 and 2 match)
+        Buggy:   _safe_div(2, 2) = 1.0   (100% accuracy — wrong!)
+        Correct: _safe_div(2, 3) = 0.6667
+
+
+BUG F — Macro-F1 skips classes absent from predictions
+──────────────────────────────────────────────────────
+    Line:       if cls not in pred_set: continue
+    Fix:        Remove this line entirely.
+
+    Macro-F1 MUST average over ALL classes, including those with zero
+    predictions.  Skipping a class with no predictions hides a total
+    failure for that class and inflates the macro average.
+
+    Exposure:
+        y_true=[0,0,1,1,2,2], y_pred=[0,0,1,1,0,0]
+        Class 2 has zero predictions → TP=0, FP=0, FN=2 → F1=0.
+        Buggy:   Skips class 2.  macro_f1 = avg of [1.0, 1.0] = 1.0
+        Correct: Includes class 2.  macro_f1 = avg of [1.0, 1.0, 0.0] = 0.667
+
+
+Summary Table
+─────────────
+    Bug  Line  Name                              Fix
+    ───  ────  ────────────────────────────────  ──────────────────────────
+    A    A     Transposed CM indices             cm[idx[t]][idx[p]]
+    B    B     Precision uses fn not fp          _safe_div(tp, tp+fp)
+    C    C     Recall uses fp not fn             _safe_div(tp, tp+fn)
+    D    D     F1 unguarded ZeroDivisionError    _safe_div(2*p*r, p+r)
+    E    E     Accuracy divides by itself        _safe_div(correct, len(y_true))
+    F    F     Macro skips unpredicted classes   Remove the line
+
+
+TRUE Metrics for Fraud Class (from given matrix)
+─────────────────────────────────────────────────
+    TP = cm[2][2] = 75   (True Fraud predicted as Fraud)
+    FP = cm[0][2] + cm[1][2] = 15 + 25 = 40   (Normal/Suspicious wrongly
+                                                predicted as Fraud)
+    FN = cm[2][0] + cm[2][1] = 10 + 15 = 25   (True Fraud predicted as
+                                                Normal/Suspicious)
+
+    Precision = TP / (TP + FP) = 75 / 115 ≈ 0.6522
+    Recall    = TP / (TP + FN) = 75 / 100 = 0.7500
+    F1        = 2 × P × R / (P + R)
+              = 2 × 0.6522 × 0.75 / (0.6522 + 0.75)
+              = 0.9783 / 1.4022
+              ≈ 0.6977
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART B: BUGGY TRACE  —  prf1() for Fraud Class
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Step 1: Bug A transposes the confusion matrix.
+    Buggy CM (rows = pred, cols = true):
+
+                      True Normal   True Suspicious   True Fraud
+        Pred Normal        260            20              10
+        Pred Suspicious     25            55              15
+        Pred Fraud          15            25              75
+
+Step 2: class_tpfpfn(buggy_cm, i=2) computes:
+    tp = cm[2][2] = 75                                        (same as true TP)
+    fp = cm[0][2] + cm[1][2] = 10 + 15 = 25                  (WRONG: true FP = 40)
+    fn = cm[2][0] + cm[2][1] = 15 + 25 = 40                  (WRONG: true FN = 25)
+
+    Bug A effect: fp and fn are SWAPPED.
+        buggy fp = 25 = true fn
+        buggy fn = 40 = true fp
+
+Step 3: prf1(tp=75, fp=25, fn=40) executes:
+
+    Line B:  precision = _safe_div(tp, tp + fn)
+             precision = _safe_div(75, 75 + 40)
+             precision = _safe_div(75, 115)
+             precision = 0.6522
+
+             BUG B: Uses fn (40) instead of fp (25) in denominator.
+             If formula were correct (tp+fp): 75/(75+25) = 0.75
+
+             HOWEVER: buggy fn (40) = true fp (40), so this accidentally
+             equals the TRUE precision = 75/115 = 0.6522.
+
+    Line C:  recall = _safe_div(tp, tp + fp)
+             recall = _safe_div(75, 75 + 25)
+             recall = _safe_div(75, 100)
+             recall = 0.75
+
+             BUG C: Uses fp (25) instead of fn (40) in denominator.
+             If formula were correct (tp+fn): 75/(75+40) = 0.6522
+
+             HOWEVER: buggy fp (25) = true fn (25), so this accidentally
+             equals the TRUE recall = 75/100 = 0.75.
+
+    Line D:  f1 = 2 * precision * recall / (precision + recall)
+             f1 = 2 * 0.6522 * 0.75 / (0.6522 + 0.75)
+             f1 = 0.9783 / 1.4022
+             f1 = 0.6977
+
+             BUG D does NOT crash here because precision + recall > 0.
+             Bug D would crash if both were 0 (e.g., a class with TP=0).
+
+    Return:  (0.6522, 0.75, 0.6977)
+
+    CRITICAL OBSERVATION:
+    ╔══════════════════════════════════════════════════════════════╗
+    ║  Bugs A + B + C produce a TRIPLE CANCELLATION:             ║
+    ║    • Bug A swaps FP ↔ FN in the confusion matrix           ║
+    ║    • Bug B puts FN where FP should be (in precision)       ║
+    ║    • Bug C puts FP where FN should be (in recall)          ║
+    ║  Two swaps cancel → the final P, R, F1 appear correct!     ║
+    ║                                                             ║
+    ║  This makes these bugs EXTREMELY INSIDIOUS — standard      ║
+    ║  unit tests comparing final metric values will PASS.        ║
+    ║  Only testing intermediate values (fp, fn separately)      ║
+    ║  would catch the corruption.                                ║
+    ╚══════════════════════════════════════════════════════════════╝
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART C: IMBALANCED CLASS JUDGMENT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+WHY ACCURACY IS DANGEROUSLY MISLEADING (exactly 3 sentences):
+
+    With only 2% of transactions being Fraud, a trivial classifier that
+    predicts "Normal" for every single transaction achieves 98% accuracy
+    while catching zero fraud — a catastrophic failure disguised as
+    success.  Accuracy treats all misclassifications equally, so the
+    overwhelming Normal-class majority dominates the metric and buries
+    the Fraud-class performance that the business actually cares about.
+    In fraud detection, a missed fraud (FN) can cost thousands of dollars
+    per case, yet accuracy gives no visibility into how many fraudulent
+    transactions slipped through undetected.
+
+TWO STRICTLY BETTER METRICS:
+
+    1. AUPRC (Area Under the Precision-Recall Curve)
+       ─────────────────────────────────────────────
+       AUPRC evaluates the trade-off between precision (what fraction
+       of fraud alerts are real?) and recall (what fraction of actual
+       frauds are caught?) across all classification thresholds.  Unlike
+       AUROC, AUPRC is sensitive to performance on the minority class
+       because it does NOT factor in True Negatives, which dominate in
+       imbalanced datasets.  A high AUPRC guarantees that the model can
+       catch fraud without drowning investigators in false alarms.
+
+    2. F-beta Score with beta > 1 (e.g., F2-Score for Fraud class)
+       ────────────────────────────────────────────────────────────
+       F-beta = (1 + beta²) × P × R / (beta² × P + R).  Setting beta=2
+       weights recall 4× more than precision, which aligns with fraud
+       detection's asymmetric cost structure: a missed fraud (FN) is far
+       more expensive than a false alarm (FP) that an analyst can
+       dismiss.  The F2-score explicitly encodes this business priority
+       into a single number.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART D: THRESHOLD REASONING
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Lowering the Fraud decision threshold from 0.5 to 0.2 means the model
+will now classify a transaction as Fraud whenever P(Fraud) ≥ 0.2 instead
+of ≥ 0.5.  This makes the model MORE AGGRESSIVE at flagging fraud.
+
+
+1. Directional Changes in Each Cell
+────────────────────────────────────
+
+    Metric                Direction    Reasoning
+    ────────────────────  ─────────    ─────────────────────────────────────
+    TP (True Positives)      ↑        More actual frauds cross the lower
+                                      threshold and are correctly caught.
+
+    FP (False Positives)     ↑        More legitimate transactions also
+                                      cross the lower bar and are wrongly
+                                      flagged as fraud.
+
+    FN (False Negatives)     ↓        Fewer actual frauds fall below the
+                                      threshold; fewer frauds escape.
+
+    TN (True Negatives)      ↓        Some legitimate transactions that
+                                      were correctly classified as Normal
+                                      now get flagged as Fraud (become FP).
+
+    Net effect on metrics:
+        Recall     ↑   (TP↑, FN↓  →  TP/(TP+FN) increases)
+        Precision  ↓   (TP↑, but FP↑ faster  →  TP/(TP+FP) decreases)
+
+
+2. Deep Business Trade-Off in Financial Context
+────────────────────────────────────────────────
+
+    BENEFITS of lowering threshold to 0.2:
+    • MORE FRAUD CAUGHT (Recall ↑): The primary mission of a fraud
+      detection system is to minimize financial losses.  Each caught
+      fraudulent transaction can prevent thousands of dollars in
+      chargebacks, regulatory fines, and reputational damage.
+    • REDUCED LIABILITY:  Financial regulations (PCI-DSS, PSD2/SCA)
+      mandate that institutions demonstrate proactive fraud prevention.
+      Higher recall provides a stronger compliance posture.
+
+    COSTS of lowering threshold to 0.2:
+    • MORE FALSE ALARMS (FP ↑):  Legitimate customers get blocked,
+      transactions declined, or accounts frozen.  Each false positive
+      incurs:
+        – Manual investigation cost ($5–$25 per alert for analyst review)
+        – Customer friction and churn (declined purchases, frozen cards)
+        – Revenue loss from blocked legitimate high-value transactions
+    • OPERATIONAL OVERLOAD:  The fraud investigation team receives a
+      higher volume of alerts, many of which are false.  If the team
+      cannot process the increased volume, alert fatigue sets in and
+      real fraud cases may be dismissed.
+
+    THE OPTIMAL THRESHOLD is found by balancing:
+        Cost(FN) × ΔFN  vs.  Cost(FP) × ΔFP
+    In fraud detection, Cost(FN) >> Cost(FP), so the optimal threshold
+    is typically BELOW 0.5.  Lowering from 0.5 to 0.2 is directionally
+    correct for fraud detection, but the exact value should be tuned
+    using cost-sensitive analysis on a validation set.

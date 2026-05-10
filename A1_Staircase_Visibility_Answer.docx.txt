@@ -1,0 +1,171 @@
+A1 · Staircase Visibility — Full Solution
+══════════════════════════════════════════
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 1: WHAT DOES THE FUNCTION COMPUTE?
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Pattern Discovery
+─────────────────
+Mapping each example's output indices back to their values:
+
+    Input               Output Indices     Values at Those Indices
+    ─────────────────   ──────────────     ───────────────────────
+    [3, 1, 4, 1, 5]    [0, 2, 4]          3, 4, 5
+    [1, 2, 3, 4, 5]    [0, 1, 2, 3, 4]    1, 2, 3, 4, 5
+    [5, 4, 3, 2, 1]    [0]                5
+    [3, 3, 3]          [0]                3
+    [1, 3, 2, 4]       [0, 1, 3]          1, 3, 4
+
+The selected values form a strictly increasing subsequence, and each selected
+value is strictly greater than every element before it in the original array.
+
+The Rule
+────────
+The function returns the indices of all Left-to-Right Maxima — positions where
+heights[i] is STRICTLY GREATER than all elements heights[0], …, heights[i−1].
+
+    •  The first element (index 0) is always a left-to-right maximum
+       (it has no predecessors).
+    •  Index i > 0 is a left-to-right maximum iff
+       heights[i] > max(heights[0..i−1]).
+
+Verification: [3, 3, 3] → [0].  Index 1 has value 3 which is NOT strictly
+greater than the running max of 3.  This confirms the rule uses strict
+inequality (>), not (≥).
+
+Algorithmic Concept: Left-to-Right Maxima (Records)
+────────────────────────────────────────────────────
+This is a classical concept in combinatorics and algorithm design:
+
+    •  Left-to-Right Maximum (Record): An element a[i] in a sequence is a
+       "record" if it is strictly larger than all preceding elements
+       a[0], …, a[i−1].
+
+    •  Staircase Visibility Analogy: Imagine standing at the far left of a
+       row of buildings. A building is "visible" only if it is taller than
+       every building in front of it. The function returns the indices of
+       all visible buildings.
+
+    •  Relation to Monotonic Structures: Tracking the running maximum is a
+       degenerate case of a monotonic stack. Here we only need a single
+       variable (max_so_far) rather than a full stack, because we only care
+       about elements that exceed ALL predecessors.
+
+Note: In a random permutation of n elements, the expected number of
+left-to-right maxima is the Harmonic number H(n) = 1 + 1/2 + … + 1/n ≈ ln(n).
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 2: OPTIMIZED PYTHON IMPLEMENTATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+def f(heights):
+    result = []
+    max_so_far = float('-inf')
+    for i, h in enumerate(heights):
+        if h > max_so_far:
+            result.append(i)
+            max_so_far = h
+    return result
+
+Complexity Analysis
+───────────────────
+    Time:   O(n)   —  Single pass over heights; each iteration does O(1) work.
+    Space:  O(k)   —  result stores k indices where k ≤ n (output space only).
+
+Edge Cases Handled
+──────────────────
+    Case                Input              Output       Reason
+    ──────────────────  ─────────────────  ───────────  ──────────────────────
+    Empty list          []                 []           Loop never executes
+    Single element      [7]                [0]          7 > −∞ → append 0
+    All equal           [3, 3, 3]          [0]          Only first beats −∞
+    Strictly decreasing [5, 4, 3, 2, 1]   [0]          Only first beats −∞
+    Strictly increasing [1, 2, 3, 4, 5]   [0,1,2,3,4]  Every element is new max
+    Negative values     [−5, −3, −4, −1]  [0, 1, 3]    −∞ handles negatives
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 3: STEP-BY-STEP TRACE  —  f([3, 1, 4, 1, 5])
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Initial State
+─────────────
+    heights    = [3, 1, 4, 1, 5]
+    result     = []
+    max_so_far = −inf
+
+
+Iteration 1:  i = 0,  h = 3
+──────────────────────────────────────────
+    i              =  0
+    h              =  3
+    max_so_far     =  −inf
+    Condition      :  h > max_so_far  →  3 > −inf  →  TRUE
+    Action         :  result.append(0)
+    result  (after)=  [0]
+    max_so_far (after) =  3
+
+
+Iteration 2:  i = 1,  h = 1
+──────────────────────────────────────────
+    i              =  1
+    h              =  1
+    max_so_far     =  3
+    Condition      :  h > max_so_far  →  1 > 3  →  FALSE
+    Action         :  skip
+    result  (after)=  [0]
+    max_so_far (after) =  3
+
+
+Iteration 3:  i = 2,  h = 4
+──────────────────────────────────────────
+    i              =  2
+    h              =  4
+    max_so_far     =  3
+    Condition      :  h > max_so_far  →  4 > 3  →  TRUE
+    Action         :  result.append(2)
+    result  (after)=  [0, 2]
+    max_so_far (after) =  4
+
+
+Iteration 4:  i = 3,  h = 1
+──────────────────────────────────────────
+    i              =  3
+    h              =  1
+    max_so_far     =  4
+    Condition      :  h > max_so_far  →  1 > 4  →  FALSE
+    Action         :  skip
+    result  (after)=  [0, 2]
+    max_so_far (after) =  4
+
+
+Iteration 5:  i = 4,  h = 5
+──────────────────────────────────────────
+    i              =  4
+    h              =  5
+    max_so_far     =  4
+    Condition      :  h > max_so_far  →  5 > 4  →  TRUE
+    Action         :  result.append(4)
+    result  (after)=  [0, 2, 4]
+    max_so_far (after) =  5
+
+
+Return Value
+────────────
+    return [0, 2, 4]   ✓  matches expected output
+
+
+Compact Trace Table
+───────────────────
+    i    h    max_so_far(before)    h > max?    result(after)    max_so_far(after)
+    ──   ──   ──────────────────    ────────    ─────────────    ─────────────────
+    0    3    −inf                  YES         [0]              3
+    1    1    3                     NO          [0]              3
+    2    4    3                     YES         [0, 2]           4
+    3    1    4                     NO          [0, 2]           4
+    4    5    4                     YES         [0, 2, 4]        5
+
+    → return [0, 2, 4]  ✓

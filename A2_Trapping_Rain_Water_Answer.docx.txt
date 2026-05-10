@@ -1,0 +1,197 @@
+A2 · Trapping Rain Water — Full Solution
+═════════════════════════════════════════
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART A: IMPLEMENTATION  —  Two-Pointer, O(n) Time, O(1) Space
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+The Code
+────────
+
+    def trap(height: list[int]) -> int:          # Line 1
+        n = len(height)                          # Line 2
+        if n <= 2:                               # Line 3
+            return 0                             # Line 4
+                                                 #
+        left, right = 0, n - 1                   # Line 5
+        left_max, right_max = height[0], height[n - 1]  # Line 6
+        water = 0                                # Line 7
+                                                 #
+        while left < right:                      # Line 8
+            if left_max <= right_max:             # Line 9
+                left += 1                        # Line 10
+                left_max = max(left_max, height[left])   # Line 11
+                water += left_max - height[left]         # Line 12
+            else:                                # Line 13
+                right -= 1                       # Line 14
+                right_max = max(right_max, height[right]) # Line 15
+                water += right_max - height[right]        # Line 16
+                                                 #
+        return water                             # Line 17
+
+
+Deep Explanation: Why the Two-Pointer Approach Works
+────────────────────────────────────────────────────
+
+FOUNDATIONAL FORMULA (per-column approach)
+──────────────────────────────────────────
+The water trapped above column i is:
+
+    water[i] = max(0,  min(left_max[i], right_max[i]) − height[i])
+
+where:
+    left_max[i]  = max(height[0], height[1], …, height[i])
+    right_max[i] = max(height[i], height[i+1], …, height[n−1])
+
+A naive implementation precomputes both arrays in O(n) time but uses O(n)
+space. The two-pointer technique eliminates this auxiliary space.
+
+WHY O(1) SPACE IS MATHEMATICALLY SOUND
+───────────────────────────────────────
+The key insight is that we do NOT need to know BOTH left_max[i] and
+right_max[i] simultaneously. We only need to know the SMALLER one.
+
+Invariant maintained by the algorithm:
+    •  left_max  = max(height[0..left])    (true maximum from the left edge
+                                            up to pointer left)
+    •  right_max = max(height[right..n−1]) (true maximum from pointer right
+                                            to the right edge)
+
+Case 1: left_max <= right_max  (Line 9 is True)
+    We process the left side. We KNOW that the true right maximum for
+    column "left" is at least right_max, because right_max only covers
+    height[right..n−1] and the true right max may be even larger.
+    Therefore:
+
+        min(left_max, TRUE_right_max[left]) = left_max
+
+    because left_max <= right_max <= TRUE_right_max[left].
+    So the water at column "left" is exactly: left_max − height[left].
+    We can compute this correctly without knowing the exact right max.
+
+Case 2: left_max > right_max  (Line 9 is False)
+    Symmetric argument. We process the right side. We KNOW that the true
+    left maximum for column "right" is at least left_max >= right_max.
+    Therefore:
+
+        min(TRUE_left_max[right], right_max) = right_max
+
+    The water at column "right" is exactly: right_max − height[right].
+
+This is the "optimality certificate" described in standard references such as:
+    •  LeetCode Editorial #42 — Two Pointer Approach
+    •  Cormen et al. (CLRS) — invariant-based reasoning on two-pointer scans
+    •  Competitive Programming 3 (Halim) — classic two-pointer patterns
+
+The invariant guarantees that whichever side we process, the min-of-maxes
+equals the max we are currently tracking on that side, making the
+computation exact.
+
+COMPLEXITY
+──────────
+    Time:   O(n)  — Each iteration advances left or right by 1. They start
+                    at 0 and n−1 and converge, so at most n−1 iterations.
+    Space:  O(1)  — Only 5 scalar variables: left, right, left_max,
+                    right_max, water. No auxiliary arrays.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART B: MANDATORY TRACE  —  trap([4, 2, 3])
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Visualization of [4, 2, 3]:
+
+    height:   4     2     3
+    index:    0     1     2
+
+              ┌──┐
+              │  │        ┌──┐
+              │  │  ~~~~  │  │    (~ = trapped water at index 1)
+              │  │  ┌──┐  │  │
+              └──┘  └──┘  └──┘
+              0     1     2
+
+    Water trapped above index 1 = min(4, 3) − 2 = 3 − 2 = 1.
+    Total water = 1.
+
+
+Lines 1–7: Initialization
+─────────────────────────
+    Line 2:  n = len([4, 2, 3]) = 3
+    Line 3:  n <= 2?  →  3 <= 2  →  FALSE  →  do NOT return 0
+    Line 5:  left  = 0,    right     = 2      (n − 1 = 2)
+    Line 6:  left_max = height[0] = 4,   right_max = height[2] = 3
+    Line 7:  water = 0
+
+    State after initialization:
+        left = 0    right = 2    left_max = 4    right_max = 3    water = 0
+
+
+Line 8: while left < right  →  0 < 2  →  TRUE  →  enter loop
+─────────────────────────────────────────────────────────────────
+
+Iteration 1
+───────────
+    Line 9:   left_max <= right_max  →  4 <= 3  →  FALSE  →  go to else
+
+    Line 14:  right -= 1
+              right = 2 − 1 = 1
+
+    Line 15:  right_max = max(right_max, height[right])
+              right_max = max(3, height[1])
+              right_max = max(3, 2) = 3
+
+    Line 16:  water += right_max − height[right]
+              water += 3 − height[1]
+              water += 3 − 2 = 1
+              water = 0 + 1 = 1
+
+    State after Iteration 1:
+        left = 0    right = 1    left_max = 4    right_max = 3    water = 1
+
+
+Line 8: while left < right  →  0 < 1  →  TRUE  →  continue loop
+─────────────────────────────────────────────────────────────────
+
+Iteration 2
+───────────
+    Line 9:   left_max <= right_max  →  4 <= 3  →  FALSE  →  go to else
+
+    Line 14:  right -= 1
+              right = 1 − 1 = 0
+
+    Line 15:  right_max = max(right_max, height[right])
+              right_max = max(3, height[0])
+              right_max = max(3, 4) = 4
+
+    Line 16:  water += right_max − height[right]
+              water += 4 − height[0]
+              water += 4 − 4 = 0
+              water = 1 + 0 = 1
+
+    State after Iteration 2:
+        left = 0    right = 0    left_max = 4    right_max = 4    water = 1
+
+
+Line 8: while left < right  →  0 < 0  →  FALSE  →  exit loop
+──────────────────────────────────────────────────────────────
+
+Line 17:  return water = 1
+
+
+Return Value
+────────────
+    return 1   ✓  matches expected output
+
+
+Compact Trace Table
+───────────────────
+    Iter   left  right  left_max  right_max  Branch   Pointer Move   water added  water
+    ────   ────  ─────  ────────  ─────────  ──────   ────────────   ───────────  ─────
+    init   0     2      4         3          —        —              —            0
+    1      0     1      4         3          else     right 2→1      3−2 = 1      1
+    2      0     0      4         4          else     right 1→0      4−4 = 0      1
+
+    Loop exit: left (0) == right (0)  →  left < right is FALSE
+    → return 1  ✓
